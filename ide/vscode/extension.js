@@ -49,6 +49,34 @@ function isAllowedExternalUrl(rawUrl) {
   return false;
 }
 
+function formatAccountQuotaDetail(acc) {
+  const names = {
+    shared_gemini_main: 'Gemini',
+    shared_3p_pool: 'Claude/3P'
+  };
+  const parts = [];
+  for (const p of (acc?.quotaSnapshot?.pools || [])) {
+    if (!p || p.noPermission || !names[p.poolKey]) continue;
+    const buckets = Array.isArray(p.buckets) ? p.buckets.filter(Boolean) : [];
+    const b5h = buckets.find(b => b.windowKey === '5h' || b.windowShort === '5h');
+    const b7d = buckets.find(b => b.windowKey === 'weekly' || b.windowShort === '7d');
+    const fmt = b => {
+      if (!b) return '';
+      if (b.percentText && b.percentText !== '未知') return b.percentText;
+      if (b.remainingFraction != null && Number.isFinite(Number(b.remainingFraction))) {
+        return `${Math.round(Number(b.remainingFraction) * 100)}%`;
+      }
+      return '';
+    };
+    const s5 = fmt(b5h);
+    const s7 = fmt(b7d);
+    if (s5 && s7) parts.push(`${names[p.poolKey]}: 5h ${s5} / 7d ${s7}`);
+    else if (s5 || s7) parts.push(`${names[p.poolKey]}: ${s5 || s7}`);
+    else if (p.percentText && p.percentText !== '未知') parts.push(`${names[p.poolKey]}: ${p.percentText}`);
+  }
+  return parts.join(' | ');
+}
+
 /**
  * 创建 VS Code 扩展控制器（支持注入 mock vscodeApi / bridge 进行单测）。
  */
@@ -64,10 +92,51 @@ function createExtensionController(vscodeApi, options = {}) {
       return '0.9.3';
     }
   })();
+  const reloadDelayMs = Number.isFinite(Number(options.reloadDelayMs))
+    ? Math.max(0, Number(options.reloadDelayMs))
+    : 150;
+
+  const openExternalUrl = async (rawUrl) => {
+    if (!isAllowedExternalUrl(rawUrl)) return false;
+    try {
+      return Boolean(await vscodeApi.env?.openExternal?.(vscodeApi.Uri.parse(rawUrl)));
+    } catch {
+      return false;
+    }
+  };
+
+  const confirmAccountSwitch = async ({ email, activeEmail }) => {
+    const activeNote = activeEmail ? `（当前账号: ${activeEmail}）` : '';
+    const message = `确认切换到账号 ${email} 并重载当前 VS Code 窗口？${activeNote}\n切换会更新本机共享的 Antigravity 凭据（影响本机其他窗口），请确认当前对话已停止生成。`;
+    const picked = await vscodeApi.window?.showWarningMessage?.(
+      message,
+      { modal: true },
+      '切换并重载窗口'
+    );
+    return picked === '切换并重载窗口';
+  };
+
+  const restartHost = async () => {
+    if (typeof vscodeApi.commands?.executeCommand !== 'function') {
+      return { ok: false, supported: false, error: '无法调用 VS Code 窗口重载命令' };
+    }
+    if (reloadDelayMs <= 0) {
+      await vscodeApi.commands.executeCommand('workbench.action.reloadWindow');
+    } else {
+      const timer = setTimeout(() => {
+        void Promise.resolve(vscodeApi.commands.executeCommand('workbench.action.reloadWindow')).catch(() => { });
+      }, reloadDelayMs);
+      if (typeof timer.unref === 'function') timer.unref();
+    }
+    return { ok: true, supported: true };
+  };
 
   const bridge = options.bridge || createIdeBridge({
     workspacePath: getWorkspacePath(vscodeApi),
-    preferredHostKind: 'vscode'
+    preferredHostKind: 'vscode',
+    openExternal: openExternalUrl,
+    confirmAccountSwitch,
+    restartHost
   });
 
   let selectedSessionId = null;
@@ -292,6 +361,44 @@ function createExtensionController(vscodeApi, options = {}) {
     return picked?.sessionId || null;
   }
 
+  async function switchAccountViaQuickPick() {
+    const overview = await bridge.dispatch('/accounts-overview', {});
+    const accounts = Array.isArray(overview?.accounts) ? overview.accounts : [];
+    if (accounts.length === 0) {
+      vscodeApi.window?.showInformationMessage?.('当前未登记可切换的账号，请在 Context Meter 面板中点击“+ 登录添加”或“导入当前”');
+      return null;
+    }
+    const items = accounts.map(acc => {
+      const descParts = [];
+      if (acc.isActive) descParts.push('当前');
+      if (acc.tierName || acc.tierId) descParts.push(acc.tierName || acc.tierId);
+      if (acc.authInvalid) descParts.push('需重授');
+      return {
+        label: acc.maskedEmail || acc.email,
+        description: descParts.join(' · '),
+        detail: formatAccountQuotaDetail(acc) || acc.email,
+        email: acc.email,
+        isActive: Boolean(acc.isActive)
+      };
+    });
+    const picked = await vscodeApi.window?.showQuickPick?.(items, {
+      placeHolder: '选择要切换的 Antigravity 账号（确认后将写入凭据并重载当前窗口）'
+    });
+    if (!picked?.email) return null;
+    if (picked.isActive) {
+      vscodeApi.window?.showInformationMessage?.('该账号已是当前活跃账号');
+      return null;
+    }
+    const res = await bridge.dispatch('/accounts-action', {
+      action: 'switch',
+      email: picked.email
+    });
+    if (res?.ok === false && !res.cancelled && res.error) {
+      vscodeApi.window?.showErrorMessage?.(res.error);
+    }
+    return res;
+  }
+
   function resetPollingTimer() {
     if (refreshTimer) {
       clearInterval(refreshTimer);
@@ -345,6 +452,7 @@ function createExtensionController(vscodeApi, options = {}) {
       }
     });
     regCmd('antigravityContextViewer.selectSession', () => selectSessionViaQuickPick());
+    regCmd('antigravityContextViewer.switchAccount', () => switchAccountViaQuickPick());
 
     if (vscodeApi.workspace?.onDidChangeConfiguration) {
       subs.push(vscodeApi.workspace.onDidChangeConfiguration(ev => {
@@ -378,6 +486,7 @@ function createExtensionController(vscodeApi, options = {}) {
     openDashboardPanel,
     focusOrOpenPanel,
     selectSessionViaQuickPick,
+    switchAccountViaQuickPick,
     dispose,
     getStateForTest: () => ({
       selectedSessionId,

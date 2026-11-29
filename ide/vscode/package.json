@@ -55,6 +55,10 @@
       {
         "command": "antigravityContextViewer.selectSession",
         "title": "Antigravity Context Meter: Select Session"
+      },
+      {
+        "command": "antigravityContextViewer.switchAccount",
+        "title": "Antigravity Context Meter: Switch Account"
       }
     ],
     "configuration": {

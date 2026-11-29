@@ -226,7 +226,8 @@ test('extension controller: 注册命令与视图、处理 bridge-invoke、状�
     'antigravityContextViewer.openQuota',
     'antigravityContextViewer.openTokens',
     'antigravityContextViewer.refresh',
-    'antigravityContextViewer.selectSession'
+    'antigravityContextViewer.selectSession',
+    'antigravityContextViewer.switchAccount'
   ]) {
     assert.equal(registeredCommands.has(cmd), true, `应注册命令 ${cmd}`);
   }
@@ -259,6 +260,148 @@ test('extension controller: 注册命令与视图、处理 bridge-invoke、状�
   ctrl.dispose();
   assert.equal(statusBarItem.disposed, true);
   assert.equal(bridgeDisposed, true);
+});
+
+test('extension controller: 接线 OAuth openExternal、切号弹窗取消/确认并重载窗口及 QuickPick 切号', async () => {
+  const realBridgeMod = require('./ide-bridge');
+  const registeredCommands = new Map();
+  const executedCommands = [];
+  const openedExternalUris = [];
+  let warningPick = undefined;
+  let capturedDispatchOpts = null;
+
+  const mockVscode = {
+    StatusBarAlignment: { Left: 1, Right: 2 },
+    ViewColumn: { Active: 1, Beside: 2 },
+    Uri: {
+      file: p => ({ fsPath: p, toString: () => `file://${p}` }),
+      parse: u => ({ toString: () => u })
+    },
+    env: {
+      openExternal: async uri => {
+        openedExternalUris.push(uri.toString());
+        return true;
+      }
+    },
+    workspace: {
+      workspaceFolders: [{ uri: { fsPath: 'C:\\Work\\MyApp' } }],
+      getConfiguration: () => ({ get: (_k, def) => def }),
+      onDidChangeConfiguration: () => ({ dispose() {} })
+    },
+    window: {
+      createStatusBarItem: () => ({
+        text: '', tooltip: '', command: '', backgroundColor: undefined,
+        show() {}, hide() {}, dispose() {}
+      }),
+      registerWebviewViewProvider: () => ({ dispose() {} }),
+      showWarningMessage: async (_msg, opts, btn) => {
+        assert.equal(opts?.modal, true);
+        assert.equal(btn, '切换并重载窗口');
+        return warningPick;
+      },
+      showQuickPick: async items => items.find(i => !i.isActive) || null,
+      showInformationMessage: () => {},
+      showErrorMessage: () => {}
+    },
+    commands: {
+      registerCommand: (id, fn) => {
+        registeredCommands.set(id, fn);
+        return { dispose() {} };
+      },
+      executeCommand: async cmd => {
+        executedCommands.push(cmd);
+        return true;
+      }
+    }
+  };
+
+  const overview = {
+    activeAccountEmail: 'a@example.com',
+    accounts: [
+      {
+        email: 'a@example.com',
+        maskedEmail: 'a***@example.com',
+        isActive: true,
+        tierName: 'Google AI Pro',
+        quotaSnapshot: {
+          pools: [{
+            poolKey: 'shared_gemini_main',
+            buckets: [{ windowKey: '5h', percentText: '50%' }]
+          }]
+        }
+      },
+      {
+        email: 'b@example.com',
+        maskedEmail: 'b***@example.com',
+        isActive: false,
+        tierName: 'g1-pro-tier',
+        quotaSnapshot: {
+          pools: [{
+            poolKey: 'shared_gemini_main',
+            buckets: [{ windowKey: '5h', percentText: '100%' }]
+          }]
+        }
+      }
+    ]
+  };
+
+  const mockMgr = {
+    detectCurrentActiveAccount: async () => ({ email: 'a@example.com' }),
+    getOverviewState: () => overview
+  };
+
+  const ctrl = createExtensionController(mockVscode, {
+    reloadDelayMs: 0,
+    ideBridgeModule: {
+      IDE_BRIDGE_CAPABILITIES: realBridgeMod.IDE_BRIDGE_CAPABILITIES,
+      createIdeBridge: opts => realBridgeMod.createIdeBridge({
+        ...opts,
+        discoverLiveDaemonHubs: () => [],
+        getSharedAccountsManager: () => mockMgr,
+        dispatchAccountsAction: async (mgr, payload, actionOpts) => {
+          capturedDispatchOpts = { payload, actionOpts };
+          if (payload.action === 'oauth_login') {
+            await actionOpts.openExternal?.('https://accounts.google.com/o/oauth2/auth?x=1');
+            await actionOpts.openExternal?.('file:///C:/Windows/System32/calc.exe');
+            return { ok: true, overview: mgr.getOverviewState() };
+          }
+          if (payload.action === 'switch') {
+            await actionOpts.restartClient?.();
+            return { ok: true, restartPending: true, overview: mgr.getOverviewState() };
+          }
+          return { ok: true, overview: mgr.getOverviewState() };
+        }
+      })
+    }
+  });
+
+  ctrl.register({ subscriptions: [] });
+
+  // 1. OAuth login 放行 https:// 并拦截危险 scheme
+  const oauthRes = await ctrl.bridge.dispatch('/accounts-action', { action: 'oauth_login' });
+  assert.equal(oauthRes.ok, true);
+  assert.deepEqual(openedExternalUris, ['https://accounts.google.com/o/oauth2/auth?x=1']);
+
+  // 2. 切号弹窗点取消：不调用 dispatchAccountsAction，也不触发 reloadWindow
+  capturedDispatchOpts = null;
+  warningPick = undefined;
+  const cancelledRes = await ctrl.bridge.dispatch('/accounts-action', { action: 'switch', email: 'b@example.com' });
+  assert.equal(cancelledRes.ok, false);
+  assert.equal(cancelledRes.cancelled, true);
+  assert.equal(capturedDispatchOpts, null);
+  assert.deepEqual(executedCommands, []);
+
+  // 3. 通过 QuickPick 命令切号并确认弹窗：触发 requiresClientRestart 与 workbench.action.reloadWindow
+  warningPick = '切换并重载窗口';
+  const switchedRes = await registeredCommands.get('antigravityContextViewer.switchAccount')();
+  assert.equal(switchedRes.ok, true);
+  assert.equal(switchedRes.restartPending, true);
+  assert.equal(capturedDispatchOpts.payload.action, 'switch');
+  assert.equal(capturedDispatchOpts.payload.email, 'b@example.com');
+  assert.equal(capturedDispatchOpts.actionOpts.requiresClientRestart, true);
+  assert.deepEqual(executedCommands, ['workbench.action.reloadWindow']);
+
+  ctrl.dispose();
 });
 
 test('buildVsix: 零依赖打包有效 .vsix 且 staged runtime/ide-bridge.js 可独立加载', () => {
