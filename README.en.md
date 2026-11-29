@@ -96,6 +96,21 @@ Tests cover context estimates, token aggregation, storage, proxy configuration, 
 - **AV Heuristic Phenomenon**: Because it is an unsigned ~15 KB .NET executable invoking `keybd_event`, `AttachThreadInput`, `AllowSetForegroundWindow`, `CreateToolhelp32Snapshot`, and `Process.Start("cmd.exe")`, some antivirus scanners may flag it heuristically. (CI source compilation makes provenance transparent, though it does **not** guarantee zero heuristic detections by all AV engines.)
 - **Safe Fallback Without Disabling AV**: You do **not** need to disable antivirus software or buy a code-signing certificate. Simply delete `cli-window-helper.exe` (in `scripts/cli-window-helper.exe` or `%LOCALAPPDATA%\AntigravityContextMeter\cli-window-helper.exe`). `meter-cli-launcher.js` automatically falls back to spawning a standard console (`cmd.exe /d /k`) directly—CLI launching continues working normally, only without automatic centering or forced foreground activation.
 
+### VS Code / Antigravity IDE / Cursor Extension (`.vsix`)
+
+The native VS Code extension connects to the active workspace's Antigravity session and `language_server` via `ide-bridge.js` **without patching `app.asar` or any extension files**, so IDE updates never overwrite it:
+
+```bash
+# 1. Build the zero-dependency .vsix package
+npm run build:vscode
+
+# 2. Install into VS Code (or Antigravity IDE / Cursor)
+code --install-extension dist/vscode/antigravity-context-viewer-0.9.3.vsix
+```
+
+- **Included**: Live status bar context & quota indicator with low-quota alerts, plus Activity Bar & editor-tab Webviews rendering the full trilingual dashboard (context budget, session breakdown, output speed, shared quota pools, usage heatmap, API cost reference, and settings).
+- **Sandbox Boundaries**: Desktop-only host hooks (`app.asar` patching, client UI localization, injecting buttons into another extension's chat composer DOM, no-TUN host proxy hijacking, and credential-switch restarts) are intentionally omitted.
+
 ---
 
 ## 🤝 Community & Acknowledgements

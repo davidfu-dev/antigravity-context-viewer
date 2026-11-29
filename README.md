@@ -107,6 +107,21 @@ node cli.js enhance-restore
 
 如果旧版插件目录里的 `cli.js` 不认识 `update`，请从 [GitHub Releases](https://github.com/elviscjn-cjn/antigravity-context-viewer/releases) 下载包含该命令的插件包，解压到新目录后在该目录运行 `node cli.js watch`。插件更新与 Antigravity 客户端更新独立。macOS 签名已经损坏时，先换回官方客户端并确认定时任务可运行，再使用 `watch`。
 
+### 方式三：VS Code / Antigravity IDE / Cursor 扩展 (`.vsix`)
+
+原生 VS Code 扩展通过 `ide-bridge.js` 自动匹配当前工作区对应的 Antigravity 本地会话与 `language_server`，**无需改写任何客户端或扩展安装包**，编辑器自动更新也不会覆盖失效：
+
+```bash
+# 1. 构建并打包零外部依赖的 .vsix 扩展
+npm run build:vscode
+
+# 2. 安装到 VS Code（或 Antigravity IDE / Cursor）
+code --install-extension dist/vscode/antigravity-context-viewer-0.9.3.vsix
+```
+
+- **已包含能力**：底部状态栏实时上下文占比与剩余额度告警、左侧活动栏 & 编辑器标签页完整三语言看板（上下文监控、会话明细与附件估算、生成速度、模型额度池、历史热力图、API 费用参考与设置）。
+- **沙箱边界说明**：基于 VS Code 标准扩展 API 运行，不包含桌面端专属的 `app.asar` 改盘、客户端汉化、跨扩展修改聊天输入框 DOM、免 TUN 宿主全局代理劫持及自动切号写盘重启。
+
 ---
 
 ## 🧪 自动化测试 (Testing)

@@ -1,0 +1,94 @@
+{
+  "name": "antigravity-context-viewer",
+  "displayName": "Antigravity Context Viewer",
+  "description": "Context window, token usage, generation speed & quota dashboard for Antigravity in VS Code",
+  "publisher": "elviscjn-cjn",
+  "version": "0.9.3",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Visualization",
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "antigravity-context-viewer",
+          "title": "Context Meter",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "antigravity-context-viewer": [
+        {
+          "type": "webview",
+          "id": "antigravityContextViewer.sidebarView",
+          "name": "Context & Quota"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "antigravityContextViewer.openDashboard",
+        "title": "Antigravity Context Meter: Open Dashboard"
+      },
+      {
+        "command": "antigravityContextViewer.openQuota",
+        "title": "Antigravity Context Meter: Open Quota Panel"
+      },
+      {
+        "command": "antigravityContextViewer.openTokens",
+        "title": "Antigravity Context Meter: Open Token History"
+      },
+      {
+        "command": "antigravityContextViewer.refresh",
+        "title": "Antigravity Context Meter: Refresh Now"
+      },
+      {
+        "command": "antigravityContextViewer.selectSession",
+        "title": "Antigravity Context Meter: Select Session"
+      }
+    ],
+    "configuration": {
+      "title": "Antigravity Context Viewer",
+      "properties": {
+        "antigravityContextViewer.refreshIntervalMs": {
+          "type": "number",
+          "default": 5000,
+          "minimum": 2000,
+          "description": "Polling interval in milliseconds for status bar & session updates."
+        },
+        "antigravityContextViewer.showStatusBar": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show live Antigravity context & quota indicator in the VS Code status bar."
+        },
+        "antigravityContextViewer.defaultPanel": {
+          "type": "string",
+          "enum": [
+            "context",
+            "quota",
+            "tokens"
+          ],
+          "default": "context",
+          "description": "Default panel opened when launching the Context Meter Webview."
+        },
+        "antigravityContextViewer.lowQuotaThresholdPct": {
+          "type": "number",
+          "default": 20,
+          "minimum": 1,
+          "maximum": 90,
+          "description": "Warn in the status bar when remaining quota percentage drops to or below this threshold."
+        }
+      }
+    }
+  }
+}
