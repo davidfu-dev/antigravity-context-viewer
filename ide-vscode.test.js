@@ -15,7 +15,7 @@ const {
   isAllowedExternalUrl,
   createExtensionController
 } = require('./ide/vscode/extension');
-const { buildVsix } = require('./scripts/build-vscode');
+const { buildVsix, createZipBuffer } = require('./scripts/build-vscode');
 
 test('status-bar: formatCompactTokens 与 formatStatusBarState 覆盖断连、正常与低额度/高上下文告警', () => {
   assert.equal(formatCompactTokens(null), '--');
@@ -65,6 +65,30 @@ test('status-bar: formatCompactTokens 与 formatStatusBarState 覆盖断连、�
     lowestQuotaPct: 80
   }, { lowQuotaThresholdPct: 20 });
   assert.equal(highCtx.isWarning, true);
+
+  const unknownQuota = formatStatusBarState({
+    connected: true,
+    usedTokens: 100000,
+    limitTokens: 200000,
+    usagePct: 50,
+    quotaSummary: '未知',
+    lowestQuotaPct: null,
+    lowQuotaWarning: false
+  }, { lowQuotaThresholdPct: 20 });
+  assert.equal(unknownQuota.isWarning, false, '未知额度 null 不应触发低额度告警');
+  assert.match(unknownQuota.text, /^\$\(pulse\) AGY: 100K \(50%\) · 未知$/);
+
+  const explicitZeroQuota = formatStatusBarState({
+    connected: true,
+    usedTokens: 100000,
+    limitTokens: 200000,
+    usagePct: 50,
+    quotaSummary: '0%',
+    lowestQuotaPct: 0,
+    lowQuotaWarning: false
+  }, { lowQuotaThresholdPct: 20 });
+  assert.equal(explicitZeroQuota.isWarning, true, '显式 0% 额度应正常触发低额度告警');
+  assert.match(explicitZeroQuota.text, /^\$\(warning\)/);
 });
 
 test('webview-html: 生成严格 CSP、转义闭合 script 标签并映射 VS Code 主题变量', () => {
@@ -437,7 +461,7 @@ test('extension controller: 接线 OAuth openExternal、切号弹窗取消/确�
   ctrl.dispose();
 });
 
-test('buildVsix: 零依赖打包有效 .vsix 且 staged runtime/ide-bridge.js 可独立加载', () => {
+test('buildVsix: 零依赖打包有效 .vsix 且 staged runtime/ide-bridge.js 与 attachment_scan.py 可独立加载扫描', () => {
   const tmpOut = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-vsix-build-'));
   try {
     const res = buildVsix({ outDir: tmpOut });
@@ -452,11 +476,13 @@ test('buildVsix: 零依赖打包有效 .vsix 且 staged runtime/ide-bridge.js �
     assert.equal(buf[2], 0x03);
     assert.equal(buf[3], 0x04);
 
-    assert.ok(fs.existsSync(path.join(tmpOut, '[Content_Types].xml')));
+    const contentTypesXml = fs.readFileSync(path.join(tmpOut, '[Content_Types].xml'), 'utf8');
+    assert.match(contentTypesXml, /Extension="\.py"/);
     assert.ok(fs.existsSync(path.join(tmpOut, 'extension.vsixmanifest')));
     assert.ok(fs.existsSync(path.join(res.stageDir, 'extension.js')));
     assert.ok(fs.existsSync(path.join(res.stageDir, 'runtime', 'ide-bridge.js')));
     assert.ok(fs.existsSync(path.join(res.stageDir, 'runtime', 'meter-renderer.js')));
+    assert.ok(fs.existsSync(path.join(res.stageDir, 'runtime', 'attachment_scan.py')));
     assert.equal(resolveRuntimeDir(res.stageDir), path.join(res.stageDir, 'runtime'));
 
     const loaded = execFileSync(
@@ -466,7 +492,7 @@ test('buildVsix: 零依赖打包有效 .vsix 且 staged runtime/ide-bridge.js �
     ).trim();
     assert.equal(loaded, 'ide-panel');
 
-    // 若本机有 PowerShell Expand-Archive 或 tar，验证 .vsix 可被标准 ZIP 工具解压
+    // 若本机有 PowerShell Expand-Archive 或 tar，验证 .vsix 可被标准 ZIP 工具解压并执行打包后附件扫描
     if (process.platform === 'win32') {
       const unzipDir = path.join(tmpOut, 'unzipped');
       fs.mkdirSync(unzipDir, { recursive: true });
@@ -475,8 +501,291 @@ test('buildVsix: 零依赖打包有效 .vsix 且 staged runtime/ide-bridge.js �
       assert.ok(fs.existsSync(path.join(unzipDir, 'extension.vsixmanifest')));
       assert.ok(fs.existsSync(path.join(unzipDir, 'extension', 'package.json')));
       assert.ok(fs.existsSync(path.join(unzipDir, 'extension', 'runtime', 'ide-bridge.js')));
+      assert.ok(fs.existsSync(path.join(unzipDir, 'extension', 'runtime', 'attachment_scan.py')));
+
+      const sampleDocx = path.join(tmpOut, 'sample.docx');
+      fs.writeFileSync(sampleDocx, createZipBuffer([{
+        name: 'word/document.xml',
+        data: '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Packaged VSIX Attachment Test</w:t></w:r></w:p></w:body></w:document>'
+      }]));
+
+      const scanOut = execFileSync(
+        process.execPath,
+        [
+          '-e',
+          `const c = require(${JSON.stringify(path.join(unzipDir, 'extension', 'runtime', 'meter-collector.js'))}); c.pythonScan([{ key: 'doc1', path: ${JSON.stringify(sampleDocx)} }]).then(r => console.log(JSON.stringify(r))).catch(e => { if (/Python 解析环境不可用/.test(e.message)) { console.log(JSON.stringify([{ skippedNoPython: true }])); } else { console.error(e); process.exit(1); } });`
+        ],
+        { encoding: 'utf8' }
+      ).trim();
+      const parsed = JSON.parse(scanOut);
+      if (!parsed[0]?.skippedNoPython) {
+        assert.equal(parsed[0].key, 'doc1');
+        assert.equal(parsed[0].status, 'parsed');
+        assert.ok(parsed[0].chars >= 29);
+      }
     }
   } finally {
     fs.rmSync(tmpOut, { recursive: true, force: true });
   }
+});
+
+test('extension controller: 默认重载路径下 reloadWindow 失败立即回滚凭据并返回失败', async () => {
+  const realBridgeMod = require('./ide-bridge');
+  const { createAccountsManager } = require('./meter-accounts');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-vsix-reload-rb-'));
+  try {
+    let activeCred = {
+      email: 'a@example.com',
+      accessToken: 'tok-a',
+      refreshToken: 'ref-a',
+      expiresAt: new Date(Date.now() + 3600000).toISOString()
+    };
+    let applyCount = 0;
+    let restoreCount = 0;
+    let restoredSnap = null;
+    const mockCredStore = {
+      getPaths: () => ({ desktopDbPath: '', ideDbPath: '', googleAccountsPath: '', oauthCredsPath: '' }),
+      readWindowsSystemCredential: () => null,
+      readMacKeychainCredential: () => null,
+      captureSnapshot: () => ({ ...activeCred }),
+      applyCredential: cred => {
+        applyCount += 1;
+        activeCred = { ...cred };
+        return { ok: true };
+      },
+      restoreSnapshot: snap => {
+        restoreCount += 1;
+        restoredSnap = { ...snap };
+        activeCred = { ...snap };
+        return { ok: true };
+      }
+    };
+
+    const mgr = createAccountsManager({
+      stateDir: tmpDir,
+      credentialStore: mockCredStore,
+      getHostUserStatus: async () => ({ email: 'a@example.com' })
+    });
+    mgr.addAccountWithCredential({
+      email: 'a@example.com',
+      accessToken: 'tok-a',
+      refreshToken: 'ref-a',
+      expiresAt: new Date(Date.now() + 3600000).toISOString()
+    });
+    mgr.addAccountWithCredential({
+      email: 'b@example.com',
+      accessToken: 'tok-b',
+      refreshToken: 'ref-b',
+      expiresAt: new Date(Date.now() + 3600000).toISOString()
+    });
+    await mgr.detectCurrentActiveAccount();
+
+    const mockVscode = {
+      StatusBarAlignment: { Left: 1, Right: 2 },
+      ViewColumn: { Active: 1, Beside: 2 },
+      Uri: { file: p => ({ fsPath: p }), parse: u => ({ toString: () => u }) },
+      workspace: {
+        workspaceFolders: [{ uri: { fsPath: tmpDir } }],
+        getConfiguration: () => ({ get: (_k, def) => def }),
+        onDidChangeConfiguration: () => ({ dispose() {} })
+      },
+      window: {
+        createStatusBarItem: () => ({
+          text: '', tooltip: '', command: '', backgroundColor: undefined,
+          show() {}, hide() {}, dispose() {}
+        }),
+        registerWebviewViewProvider: () => ({ dispose() {} }),
+        showWarningMessage: async (_msg, _opts, btn) => btn
+      },
+      commands: {
+        registerCommand: () => ({ dispose() {} }),
+        executeCommand: async cmd => {
+          if (cmd === 'workbench.action.reloadWindow') {
+            throw new Error('reload command unavailable');
+          }
+          return true;
+        }
+      }
+    };
+
+    // 不传 reloadDelayMs，验证默认路径同样等待并传播 reloadWindow 错误
+    const ctrl = createExtensionController(mockVscode, {
+      ideBridgeModule: {
+        IDE_BRIDGE_CAPABILITIES: realBridgeMod.IDE_BRIDGE_CAPABILITIES,
+        createIdeBridge: opts => realBridgeMod.createIdeBridge({
+          ...opts,
+          discoverLiveDaemonHubs: () => [],
+          getSharedAccountsManager: () => mgr
+        })
+      }
+    });
+
+    const events = [];
+    ctrl.bridge.subscribe(ev => events.push(ev));
+
+    const res = await ctrl.bridge.dispatch('/accounts-action', {
+      action: 'switch',
+      email: 'b@example.com'
+    });
+
+    assert.equal(res.ok, false);
+    assert.equal(res.rolledBack, true);
+    assert.match(res.error, /reload command unavailable|窗口重载失败/);
+    assert.equal(applyCount, 1);
+    assert.equal(restoreCount, 1);
+    assert.equal(restoredSnap.email, 'a@example.com');
+    assert.equal(activeCred.email, 'a@example.com');
+    assert.equal(events.some(e => e.type === 'accounts-updated'), false);
+
+    ctrl.dispose();
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('extension controller: 自动跟踪与手动锁定分离，切换新对话 A -> B 自动更新且可手动锁定与解锁', async () => {
+  const sessA = 'aaaaaaaa-1111-1111-1111-111111111111';
+  const sessB = 'bbbbbbbb-2222-2222-2222-222222222222';
+  let backendLatest = sessA;
+  const sessionReqIds = [];
+  const summaryReqIds = [];
+  const quickPickChoices = [];
+
+  const statusBarItem = {
+    text: '', tooltip: '', command: '', backgroundColor: undefined,
+    show() {}, hide() {}, dispose() {}
+  };
+  let registeredProvider = null;
+  let quickPickIdx = 0;
+
+  const makeMockWebview = () => {
+    const posted = [];
+    let msgHandler = null;
+    return {
+      cspSource: 'vscode-webview://unit-test',
+      options: null,
+      html: '',
+      posted,
+      asWebviewUri: uri => ({ toString: () => `vscode-webview://unit-test/${path.basename(uri.fsPath)}` }),
+      postMessage: async msg => { posted.push(msg); return true; },
+      onDidReceiveMessage: fn => { msgHandler = fn; return { dispose() {} }; },
+      triggerMessage: async msg => { if (msgHandler) await msgHandler(msg); }
+    };
+  };
+
+  const mockVscode = {
+    StatusBarAlignment: { Left: 1, Right: 2 },
+    ViewColumn: { Active: 1, Beside: 2 },
+    Uri: { file: p => ({ fsPath: p }), parse: u => ({ toString: () => u }) },
+    workspace: {
+      workspaceFolders: [{ uri: { fsPath: 'C:\\Work\\TrackTest' } }],
+      getConfiguration: () => ({ get: (_k, def) => def }),
+      onDidChangeConfiguration: () => ({ dispose() {} })
+    },
+    window: {
+      createStatusBarItem: () => statusBarItem,
+      registerWebviewViewProvider: (_id, provider) => {
+        registeredProvider = provider;
+        return { dispose() {} };
+      },
+      showQuickPick: async items => {
+        quickPickChoices.push(items);
+        const choice = quickPickIdx === 0 ? items[0] : items[items.length - 1];
+        quickPickIdx += 1;
+        return choice;
+      }
+    },
+    commands: {
+      registerCommand: () => ({ dispose() {} })
+    }
+  };
+
+  const mockBridge = {
+    capabilities: { embedMode: 'ide-panel' },
+    async dispatch(route, body) {
+      if (route === '/ide-sessions') {
+        sessionReqIds.push(body?.sessionId ?? null);
+        const sessions = backendLatest === sessB
+          ? [
+              { id: sessB, title: 'Chat B', workspaceMatched: true, stepCount: 3 },
+              { id: sessA, title: 'Chat A', workspaceMatched: true, stepCount: 10 }
+            ]
+          : [{ id: sessA, title: 'Chat A', workspaceMatched: true, stepCount: 10 }];
+        const activeId = body?.sessionId || backendLatest;
+        return { ok: true, connected: true, activeSessionId: activeId, sessions };
+      }
+      if (route === '/ide-status-summary') {
+        summaryReqIds.push(body?.sessionId ?? null);
+        const effective = body?.sessionId || backendLatest;
+        return {
+          ok: true,
+          connected: true,
+          activeSessionId: effective,
+          sessionTitle: effective === sessB ? 'Chat B' : 'Chat A',
+          usedTokens: effective === sessB ? 20000 : 80000,
+          limitTokens: 200000,
+          usagePct: effective === sessB ? 10 : 40,
+          quotaSummary: '90%',
+          lowestQuotaPct: 90,
+          lowQuotaWarning: false
+        };
+      }
+      return { ok: true };
+    },
+    dispose() {}
+  };
+
+  const ctrl = createExtensionController(mockVscode, { bridge: mockBridge });
+  ctrl.register({ subscriptions: [] });
+  const sidebarWv = makeMockWebview();
+  registeredProvider.resolveWebviewView({
+    visible: true,
+    webview: sidebarWv,
+    onDidChangeVisibility: () => ({ dispose() {} }),
+    onDidDispose() {}
+  });
+
+  // 1. 首次轮询自动发现 sessA，但不能把 sessA 锁死为 pinnedSessionId
+  await ctrl.refreshAll({ force: true });
+  assert.equal(ctrl.getStateForTest().pinnedSessionId, null);
+  assert.equal(ctrl.getStateForTest().activeSessionId, sessA);
+  assert.match(statusBarItem.tooltip, /会话: Chat A/);
+
+  // 2. 后端切换到新对话 sessB：自动跟踪模式下仍传 sessionId: undefined，随之自动切到 sessB
+  backendLatest = sessB;
+  await ctrl.refreshAll({ force: true });
+  assert.equal(sessionReqIds.at(-1), null);
+  assert.equal(summaryReqIds.at(-1), null);
+  assert.equal(ctrl.getStateForTest().pinnedSessionId, null);
+  assert.equal(ctrl.getStateForTest().activeSessionId, sessB);
+  assert.match(statusBarItem.tooltip, /会话: Chat B/);
+  const lastUpdate = sidebarWv.posted.filter(m => m.type === 'sessions-update').at(-1);
+  assert.equal(lastUpdate.activeSessionId, sessB);
+  assert.equal(lastUpdate.pinnedSessionId, null);
+
+  // 3. 手动选择锁定到 sessA：后续轮询持续查询 sessA
+  await sidebarWv.triggerMessage({ type: 'select-session', sessionId: sessA });
+  await new Promise(r => setImmediate(r));
+  assert.equal(ctrl.getStateForTest().pinnedSessionId, sessA);
+  await ctrl.refreshAll({ force: false });
+  assert.equal(sessionReqIds.at(-1), sessA);
+  assert.equal(summaryReqIds.at(-1), sessA);
+  assert.match(statusBarItem.tooltip, /会话: Chat A/);
+
+  // 4. 切回自动跟踪（sessionId: null）：恢复跟踪 sessB
+  await sidebarWv.triggerMessage({ type: 'select-session', sessionId: null });
+  await new Promise(r => setImmediate(r));
+  assert.equal(ctrl.getStateForTest().pinnedSessionId, null);
+  assert.equal(ctrl.getStateForTest().activeSessionId, sessB);
+  assert.equal(summaryReqIds.at(-1), null);
+  assert.match(statusBarItem.tooltip, /会话: Chat B/);
+
+  // 5. QuickPick 支持手动锁定一项后再选最后一项解除锁定
+  await ctrl.selectSessionViaQuickPick(); // items[0] -> sessB
+  assert.equal(ctrl.getStateForTest().pinnedSessionId, sessB);
+  await ctrl.selectSessionViaQuickPick(); // last item -> 自动跟踪
+  assert.equal(ctrl.getStateForTest().pinnedSessionId, null);
+  assert.equal(quickPickChoices[0].at(-1).isAutoTrack, true);
+
+  ctrl.dispose();
 });

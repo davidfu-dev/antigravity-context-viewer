@@ -9,6 +9,9 @@
   } catch { }
 
   let currentSessionId = typeof bootConfig.activeSessionId === 'string' ? bootConfig.activeSessionId : null;
+  let pinnedSessionId = typeof bootConfig.pinnedSessionId === 'string' && bootConfig.pinnedSessionId.trim()
+    ? bootConfig.pinnedSessionId.trim()
+    : null;
   let currentSessions = Array.isArray(bootConfig.initialSessions) ? bootConfig.initialSessions : [];
   let pendingReqSeq = 0;
   const pendingRequests = new Map();
@@ -85,13 +88,21 @@
       sel.appendChild(opt);
       return;
     }
+    const activeSess = currentSessions.find(s => s && s.id === currentSessionId) || currentSessions[0] || null;
+    const activeTitle = activeSess?.title || (activeSess?.id ? `Session ${String(activeSess.id).slice(0, 8)}` : '当前会话');
+    const autoOpt = document.createElement('option');
+    autoOpt.value = '';
+    autoOpt.textContent = `自动跟踪（${activeTitle}）`;
+    autoOpt.selected = !pinnedSessionId;
+    sel.appendChild(autoOpt);
+
     for (const sess of currentSessions) {
       const opt = document.createElement('option');
       opt.value = sess.id || '';
       const prefix = sess.workspaceMatched ? '★ ' : '';
       const title = sess.title || `Session ${String(sess.id || '').slice(0, 8)}`;
       opt.textContent = `${prefix}${title}`;
-      if (currentSessionId && sess.id === currentSessionId) {
+      if (pinnedSessionId && sess.id === pinnedSessionId) {
         opt.selected = true;
       }
       sel.appendChild(opt);
@@ -257,6 +268,7 @@
     }
     if (msg.type === 'sessions-update') {
       if (Array.isArray(msg.sessions)) currentSessions = msg.sessions;
+      if (msg.pinnedSessionId !== undefined) pinnedSessionId = msg.pinnedSessionId || null;
       if (msg.activeSessionId !== undefined) currentSessionId = msg.activeSessionId || null;
       renderSessionOptions();
       try { globalThis.__AGContextMeter?.tick?.(); } catch { }
@@ -286,8 +298,12 @@
     });
     const sel = document.getElementById('ag-ide-session-select');
     sel?.addEventListener('change', () => {
-      currentSessionId = sel.value || null;
-      postToHost({ type: 'select-session', sessionId: currentSessionId });
+      const nextPinned = sel.value || null;
+      pinnedSessionId = nextPinned;
+      if (nextPinned) {
+        currentSessionId = nextPinned;
+      }
+      postToHost({ type: 'select-session', sessionId: nextPinned });
     });
     document.getElementById('ag-ide-btn-refresh')?.addEventListener('click', () => {
       postToHost({ type: 'refresh-all' });

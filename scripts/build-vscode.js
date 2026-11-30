@@ -38,6 +38,7 @@ const VSCODE_RUNTIME_FILES = [
   'modules-config.js',
   'macos-binary-utils.js',
   'meter-renderer.js',
+  'attachment_scan.py',
   'package.json'
 ];
 
@@ -83,6 +84,7 @@ function buildContentTypesXml() {
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension=".json" ContentType="application/json" />
   <Default Extension=".js" ContentType="application/javascript" />
+  <Default Extension=".py" ContentType="text/plain" />
   <Default Extension=".svg" ContentType="image/svg+xml" />
   <Default Extension=".md" ContentType="text/markdown" />
   <Default Extension=".txt" ContentType="text/plain" />

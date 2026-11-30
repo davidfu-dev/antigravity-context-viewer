@@ -101,7 +101,7 @@ function createExtensionController(vscodeApi, options = {}) {
   })();
   const reloadDelayMs = Number.isFinite(Number(options.reloadDelayMs))
     ? Math.max(0, Number(options.reloadDelayMs))
-    : 150;
+    : 0;
 
   const openExternalUrl = async (rawUrl) => {
     if (!isAllowedExternalUrl(rawUrl)) return false;
@@ -127,15 +127,22 @@ function createExtensionController(vscodeApi, options = {}) {
     if (typeof vscodeApi.commands?.executeCommand !== 'function') {
       return { ok: false, supported: false, error: '无法调用 VS Code 窗口重载命令' };
     }
-    if (reloadDelayMs <= 0) {
-      await vscodeApi.commands.executeCommand('workbench.action.reloadWindow');
-    } else {
-      const timer = setTimeout(() => {
-        void Promise.resolve(vscodeApi.commands.executeCommand('workbench.action.reloadWindow')).catch(() => { });
-      }, reloadDelayMs);
-      if (typeof timer.unref === 'function') timer.unref();
+    if (reloadDelayMs > 0) {
+      await new Promise(resolve => {
+        const timer = setTimeout(resolve, reloadDelayMs);
+        if (typeof timer.unref === 'function') timer.unref();
+      });
     }
-    return { ok: true, supported: true };
+    try {
+      await vscodeApi.commands.executeCommand('workbench.action.reloadWindow');
+      return { ok: true, supported: true };
+    } catch (err) {
+      return {
+        ok: false,
+        supported: true,
+        error: `VS Code 窗口重载失败: ${err?.message || String(err || '未知错误')}`
+      };
+    }
   };
 
   const bridge = options.bridge || createIdeBridge({
@@ -146,7 +153,7 @@ function createExtensionController(vscodeApi, options = {}) {
     restartHost
   });
 
-  let selectedSessionId = null;
+  let pinnedSessionId = null;
   let lastSessionsPayload = { sessions: [], activeSessionId: null };
   let sidebarView = null;
   let editorPanel = null;
@@ -159,6 +166,10 @@ function createExtensionController(vscodeApi, options = {}) {
   );
   statusBarItem.command = 'antigravityContextViewer.openDashboard';
 
+  function getEffectiveSessionId() {
+    return pinnedSessionId || lastSessionsPayload.activeSessionId || null;
+  }
+
   function getActiveWebviews() {
     const list = [];
     if (sidebarView?.webview) list.push(sidebarView.webview);
@@ -170,7 +181,8 @@ function createExtensionController(vscodeApi, options = {}) {
     const msg = {
       type: 'sessions-update',
       sessions: lastSessionsPayload.sessions || [],
-      activeSessionId: selectedSessionId || lastSessionsPayload.activeSessionId || null
+      activeSessionId: getEffectiveSessionId(),
+      pinnedSessionId
     };
     for (const wv of getActiveWebviews()) {
       try { wv.postMessage(msg); } catch { }
@@ -205,7 +217,8 @@ function createExtensionController(vscodeApi, options = {}) {
         defaultPanel: cfg.defaultPanel,
         capabilities: bridge.capabilities || IDE_BRIDGE_CAPABILITIES,
         initialSessions: lastSessionsPayload.sessions || [],
-        activeSessionId: selectedSessionId || lastSessionsPayload.activeSessionId || null
+        activeSessionId: getEffectiveSessionId(),
+        pinnedSessionId
       }
     });
   }
@@ -227,7 +240,7 @@ function createExtensionController(vscodeApi, options = {}) {
         return;
       }
       if (msg.type === 'select-session') {
-        selectedSessionId = typeof msg.sessionId === 'string' && msg.sessionId.trim() ? msg.sessionId.trim() : null;
+        pinnedSessionId = typeof msg.sessionId === 'string' && msg.sessionId.trim() ? msg.sessionId.trim() : null;
         postSessionsToWebviews();
         void refreshAll({ force: true });
         return;
@@ -254,16 +267,13 @@ function createExtensionController(vscodeApi, options = {}) {
     try {
       const sessionsRes = await bridge.dispatch('/ide-sessions', {
         workspacePath: wsPath,
-        sessionId: selectedSessionId || undefined
+        sessionId: pinnedSessionId || undefined
       });
       if (sessionsRes && Array.isArray(sessionsRes.sessions)) {
         lastSessionsPayload = {
           sessions: sessionsRes.sessions,
           activeSessionId: sessionsRes.activeSessionId || null
         };
-        if (!selectedSessionId && sessionsRes.activeSessionId) {
-          selectedSessionId = sessionsRes.activeSessionId;
-        }
         postSessionsToWebviews();
       }
     } catch { }
@@ -271,7 +281,7 @@ function createExtensionController(vscodeApi, options = {}) {
     try {
       const summary = await bridge.dispatch('/ide-status-summary', {
         workspacePath: wsPath,
-        sessionId: selectedSessionId || undefined,
+        sessionId: pinnedSessionId || undefined,
         force
       });
       if (cfg.showStatusBar) {
@@ -357,11 +367,24 @@ function createExtensionController(vscodeApi, options = {}) {
       vscodeApi.window.showInformationMessage?.('当前未发现可切换的 Antigravity 会话');
       return null;
     }
+    items.push({
+      label: '$(sync) 自动跟踪当前活跃会话',
+      description: pinnedSessionId ? '解除手动锁定' : '当前已启用',
+      detail: '随当前工作区最新活跃对话自动切换',
+      sessionId: null,
+      isAutoTrack: true
+    });
     const picked = await vscodeApi.window.showQuickPick?.(items, {
       placeHolder: '选择要监控的 Antigravity 会话'
     });
+    if (picked?.isAutoTrack) {
+      pinnedSessionId = null;
+      postSessionsToWebviews();
+      await refreshAll({ force: true });
+      return null;
+    }
     if (picked?.sessionId) {
-      selectedSessionId = picked.sessionId;
+      pinnedSessionId = picked.sessionId;
       postSessionsToWebviews();
       await refreshAll({ force: true });
     }
@@ -533,7 +556,10 @@ function createExtensionController(vscodeApi, options = {}) {
     switchAccountViaQuickPick,
     dispose,
     getStateForTest: () => ({
-      selectedSessionId,
+      selectedSessionId: pinnedSessionId,
+      pinnedSessionId,
+      activeSessionId: getEffectiveSessionId(),
+      isSessionPinned: Boolean(pinnedSessionId),
       sessionsCount: lastSessionsPayload.sessions?.length || 0,
       hasSidebarView: Boolean(sidebarView),
       hasEditorPanel: Boolean(editorPanel)

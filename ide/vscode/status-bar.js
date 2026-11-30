@@ -18,6 +18,12 @@ function formatCompactTokens(value) {
   return String(Math.round(n));
 }
 
+function toFiniteNumberOrNull(value) {
+  if (value === null || value === undefined || value === '' || typeof value === 'boolean') return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
 /**
  * 将 buildIdeStatusSummary 返回值转换为 VS Code StatusBarItem 状态与 Tooltip。
  */
@@ -34,9 +40,14 @@ function formatStatusBarState(summary, config = {}) {
     };
   }
 
-  const usedText = summary.usedTokens != null ? formatCompactTokens(summary.usedTokens) : '--';
-  const ctxText = summary.usagePct != null
-    ? `${usedText} (${summary.usagePct}%)`
+  const usedTokens = toFiniteNumberOrNull(summary.usedTokens);
+  const limitTokens = toFiniteNumberOrNull(summary.limitTokens);
+  const usagePct = toFiniteNumberOrNull(summary.usagePct);
+  const lowestQuotaPct = toFiniteNumberOrNull(summary.lowestQuotaPct);
+
+  const usedText = usedTokens !== null ? formatCompactTokens(usedTokens) : '--';
+  const ctxText = usagePct !== null
+    ? `${usedText} (${usagePct}%)`
     : usedText;
   const quotaText = summary.quotaSummary && summary.quotaSummary !== '未知'
     ? summary.quotaSummary
@@ -44,9 +55,9 @@ function formatStatusBarState(summary, config = {}) {
 
   const lowQuota = Boolean(
     summary.lowQuotaWarning
-    || (Number.isFinite(Number(summary.lowestQuotaPct)) && Number(summary.lowestQuotaPct) <= threshold)
+    || (lowestQuotaPct !== null && lowestQuotaPct <= threshold)
   );
-  const highContext = Boolean(Number.isFinite(Number(summary.usagePct)) && Number(summary.usagePct) >= 85);
+  const highContext = Boolean(usagePct !== null && usagePct >= 85);
   const isWarning = lowQuota || highContext;
 
   const icon = isWarning ? '$(warning)' : '$(pulse)';
@@ -56,8 +67,8 @@ function formatStatusBarState(summary, config = {}) {
     `Antigravity Context Meter (${summary.backendVersion || ''})`.trim(),
     summary.sessionTitle ? `会话: ${summary.sessionTitle}` : null,
     summary.modelLabel || summary.model ? `模型: ${summary.modelLabel || summary.model}` : null,
-    summary.limitTokens != null
-      ? `上下文: ${formatCompactTokens(summary.usedTokens)} / ${formatCompactTokens(summary.limitTokens)} (${summary.usagePct ?? '--'}%)`
+    limitTokens !== null
+      ? `上下文: ${formatCompactTokens(usedTokens)} / ${formatCompactTokens(limitTokens)} (${usagePct ?? '--'}%)`
       : `上下文: ${usedText} (上限未知)`,
     summary.planTierSummary?.tierName ? `订阅: ${summary.planTierSummary.tierName}` : null
   ].filter(Boolean);
