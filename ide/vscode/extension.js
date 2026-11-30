@@ -372,13 +372,16 @@ function createExtensionController(vscodeApi, options = {}) {
       const descParts = [];
       if (acc.isActive) descParts.push('当前');
       if (acc.tierName || acc.tierId) descParts.push(acc.tierName || acc.tierId);
+      if (!acc.hasRefreshToken && !acc.isActive) descParts.push('缺少凭据（需登录添加）');
       if (acc.authInvalid) descParts.push('需重授');
       return {
         label: acc.maskedEmail || acc.email,
         description: descParts.join(' · '),
         detail: formatAccountQuotaDetail(acc) || acc.email,
         email: acc.email,
-        isActive: Boolean(acc.isActive)
+        isActive: Boolean(acc.isActive),
+        hasRefreshToken: Boolean(acc.hasRefreshToken),
+        authInvalid: Boolean(acc.authInvalid)
       };
     });
     const picked = await vscodeApi.window?.showQuickPick?.(items, {
@@ -388,6 +391,17 @@ function createExtensionController(vscodeApi, options = {}) {
     if (picked.isActive) {
       vscodeApi.window?.showInformationMessage?.('该账号已是当前活跃账号');
       return null;
+    }
+    if (!picked.hasRefreshToken || picked.authInvalid) {
+      const actionPick = await vscodeApi.window?.showWarningMessage?.(
+        `账号 ${picked.label} 缺少有效的 OAuth 凭据，无法直接切换。请先完成一次 Google 登录授权以保存凭据。`,
+        { modal: true },
+        '去登录授权'
+      );
+      if (actionPick === '去登录授权') {
+        return await bridge.dispatch('/accounts-action', { action: 'oauth_login' });
+      }
+      return { ok: false, cancelled: true, reason: 'missing_refresh_token' };
     }
     const res = await bridge.dispatch('/accounts-action', {
       action: 'switch',

@@ -54,6 +54,10 @@
     #btn-dock-page-back {
       display: none !important;
     }
+    .switch-pill-btn:disabled {
+      opacity: 0.42 !important;
+      cursor: not-allowed !important;
+    }
   `;
 
   function postToHost(msg) {
@@ -160,12 +164,13 @@
         }
         const reqId = `req_${++pendingReqSeq}_${Date.now()}`;
         let settled = false;
+        const timeoutMs = route === '/accounts-action' ? 130000 : 30000;
         const timer = setTimeout(() => {
           if (settled) return;
           settled = true;
           pendingRequests.delete(reqId);
           reject(new Error(`Bridge timeout for ${route}`));
-        }, 30000);
+        }, timeoutMs);
 
         const cleanup = () => {
           clearTimeout(timer);

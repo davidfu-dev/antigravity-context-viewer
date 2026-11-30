@@ -294,8 +294,12 @@ test('extension controller: 接线 OAuth openExternal、切号弹窗取消/确�
         show() {}, hide() {}, dispose() {}
       }),
       registerWebviewViewProvider: () => ({ dispose() {} }),
-      showWarningMessage: async (_msg, opts, btn) => {
+      showWarningMessage: async (msg, opts, btn) => {
         assert.equal(opts?.modal, true);
+        if (btn === '去登录授权') {
+          assert.match(msg, /缺少有效的 OAuth 凭据/);
+          return warningPick;
+        }
         assert.equal(btn, '切换并重载窗口');
         return warningPick;
       },
@@ -334,6 +338,7 @@ test('extension controller: 接线 OAuth openExternal、切号弹窗取消/确�
         email: 'b@example.com',
         maskedEmail: 'b***@example.com',
         isActive: false,
+        hasRefreshToken: true,
         tierName: 'g1-pro-tier',
         quotaSnapshot: {
           pools: [{
@@ -400,6 +405,14 @@ test('extension controller: 接线 OAuth openExternal、切号弹窗取消/确�
   assert.equal(capturedDispatchOpts.payload.email, 'b@example.com');
   assert.equal(capturedDispatchOpts.actionOpts.requiresClientRestart, true);
   assert.deepEqual(executedCommands, ['workbench.action.reloadWindow']);
+
+  // 4. 目标账号缺少 refreshToken 时：弹窗引导点击「去登录授权」触发 oauth_login
+  overview.accounts[1].hasRefreshToken = false;
+  capturedDispatchOpts = null;
+  warningPick = '去登录授权';
+  const reauthRes = await registeredCommands.get('antigravityContextViewer.switchAccount')();
+  assert.equal(reauthRes.ok, true);
+  assert.equal(capturedDispatchOpts.payload.action, 'oauth_login');
 
   ctrl.dispose();
 });
