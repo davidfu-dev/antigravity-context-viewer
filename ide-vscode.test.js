@@ -269,6 +269,7 @@ test('extension controller: 接线 OAuth openExternal、切号弹窗取消/确�
   const openedExternalUris = [];
   let warningPick = undefined;
   let capturedDispatchOpts = null;
+  let capturedQuickPickItems = [];
 
   const mockVscode = {
     StatusBarAlignment: { Left: 1, Right: 2 },
@@ -303,7 +304,10 @@ test('extension controller: 接线 OAuth openExternal、切号弹窗取消/确�
         assert.equal(btn, '切换并重载窗口');
         return warningPick;
       },
-      showQuickPick: async items => items.find(i => !i.isActive) || null,
+      showQuickPick: async items => {
+        capturedQuickPickItems = items;
+        return items.find(i => !i.isActive) || null;
+      },
       showInformationMessage: () => {},
       showErrorMessage: () => {}
     },
@@ -326,6 +330,8 @@ test('extension controller: 接线 OAuth openExternal、切号弹窗取消/确�
         email: 'a@example.com',
         maskedEmail: 'a***@example.com',
         isActive: true,
+        hasRefreshToken: true,
+        source: 'client_import',
         tierName: 'Google AI Pro',
         quotaSnapshot: {
           pools: [{
@@ -339,6 +345,7 @@ test('extension controller: 接线 OAuth openExternal、切号弹窗取消/确�
         maskedEmail: 'b***@example.com',
         isActive: false,
         hasRefreshToken: true,
+        source: 'oauth_login',
         tierName: 'g1-pro-tier',
         quotaSnapshot: {
           pools: [{
@@ -405,6 +412,8 @@ test('extension controller: 接线 OAuth openExternal、切号弹窗取消/确�
   assert.equal(capturedDispatchOpts.payload.email, 'b@example.com');
   assert.equal(capturedDispatchOpts.actionOpts.requiresClientRestart, true);
   assert.deepEqual(executedCommands, ['workbench.action.reloadWindow']);
+  assert.match(capturedQuickPickItems[0].description, /已导入凭据/);
+  assert.match(capturedQuickPickItems[1].description, /OAuth 授权/);
 
   // 4. 目标账号缺少 refreshToken 时：弹窗引导点击「去登录授权」触发 oauth_login
   overview.accounts[1].hasRefreshToken = false;
@@ -413,6 +422,7 @@ test('extension controller: 接线 OAuth openExternal、切号弹窗取消/确�
   const reauthRes = await registeredCommands.get('antigravityContextViewer.switchAccount')();
   assert.equal(reauthRes.ok, true);
   assert.equal(capturedDispatchOpts.payload.action, 'oauth_login');
+  assert.match(capturedQuickPickItems[1].description, /宿主探测 · 无凭据/);
 
   ctrl.dispose();
 });

@@ -77,6 +77,13 @@ function formatAccountQuotaDetail(acc) {
   return parts.join(' | ');
 }
 
+function formatAccountLoginMode(acc) {
+  if (!acc?.hasRefreshToken) return '宿主探测 · 无凭据';
+  if (acc.authInvalid) return '需重登授权';
+  if (acc.source === 'oauth_login') return 'OAuth 授权';
+  return '已导入凭据';
+}
+
 /**
  * 创建 VS Code 扩展控制器（支持注入 mock vscodeApi / bridge 进行单测）。
  */
@@ -371,9 +378,8 @@ function createExtensionController(vscodeApi, options = {}) {
     const items = accounts.map(acc => {
       const descParts = [];
       if (acc.isActive) descParts.push('当前');
+      descParts.push(formatAccountLoginMode(acc));
       if (acc.tierName || acc.tierId) descParts.push(acc.tierName || acc.tierId);
-      if (!acc.hasRefreshToken && !acc.isActive) descParts.push('缺少凭据（需登录添加）');
-      if (acc.authInvalid) descParts.push('需重授');
       return {
         label: acc.maskedEmail || acc.email,
         description: descParts.join(' · '),
