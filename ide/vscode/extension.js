@@ -441,12 +441,36 @@ function createExtensionController(vscodeApi, options = {}) {
         renderWebviewContent(webviewView.webview, 'sidebar');
         const viewDisposables = [];
         wireWebviewMessages(webviewView.webview, viewDisposables);
+        if (typeof webviewView.onDidChangeVisibility === 'function') {
+          const visDisp = webviewView.onDidChangeVisibility(() => {
+            if (webviewView.visible) {
+              try {
+                webviewView.webview.postMessage({
+                  type: 'ensure-panel',
+                  panel: readConfiguration(vscodeApi).defaultPanel
+                });
+              } catch { }
+              void refreshAll({ force: false });
+            }
+          });
+          if (visDisp) viewDisposables.push(visDisp);
+        }
         webviewView.onDidDispose?.(() => {
           for (const d of viewDisposables) {
             try { d.dispose?.(); } catch { }
           }
           if (sidebarView === webviewView) sidebarView = null;
         });
+        const initTimer = setTimeout(() => {
+          if (disposed || sidebarView !== webviewView) return;
+          try {
+            webviewView.webview.postMessage({
+              type: 'show-panel',
+              panel: readConfiguration(vscodeApi).defaultPanel
+            });
+          } catch { }
+        }, 60);
+        if (typeof initTimer.unref === 'function') initTimer.unref();
         void refreshAll({ force: false });
       }
     };

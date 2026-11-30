@@ -18,6 +18,9 @@
     :host {
       position: relative !important;
       display: flex !important;
+      align-items: center !important;
+      justify-content: flex-start !important;
+      gap: 4px !important;
       width: 100% !important;
       height: 36px !important;
       padding: 0 8px !important;
@@ -29,6 +32,8 @@
     }
     #panel,
     #panel-tokens,
+    #panel-tokens.cost-compact-view,
+    #panel-tokens.requests-wide-view,
     #panel-quota {
       position: fixed !important;
       top: 72px !important;
@@ -50,6 +55,9 @@
       overflow-x: hidden !important;
       transform: none !important;
     }
+    #close,
+    #close-tokens,
+    #close-quota,
     #badge-dock-wake,
     #btn-dock-page-back {
       display: none !important;
@@ -104,15 +112,22 @@
   }
 
   function openMeterPanel(target) {
+    const cleanTarget = ['context', 'quota', 'tokens'].includes(target) ? target : 'context';
+    if (typeof globalThis.__AGContextMeter?.showPanel === 'function') {
+      try {
+        globalThis.__AGContextMeter.showPanel(cleanTarget);
+        return true;
+      } catch { }
+    }
     const host = document.getElementById('ag-context-meter');
     const root = host?.shadowRoot;
     if (!root) return false;
-    const btnId = target === 'quota'
+    const btnId = cleanTarget === 'quota'
       ? 'badge-quota'
-      : (target === 'tokens' ? 'badge-tokens' : 'badge');
-    const panelId = target === 'quota'
+      : (cleanTarget === 'tokens' ? 'badge-tokens' : 'badge');
+    const panelId = cleanTarget === 'quota'
       ? 'panel-quota'
-      : (target === 'tokens' ? 'panel-tokens' : 'panel');
+      : (cleanTarget === 'tokens' ? 'panel-tokens' : 'panel');
     const panelNode = root.getElementById(panelId);
     const btnNode = root.getElementById(btnId);
     if (panelNode && panelNode.hidden !== false && btnNode && typeof btnNode.click === 'function') {
@@ -120,6 +135,20 @@
       return true;
     }
     return Boolean(panelNode && panelNode.hidden === false);
+  }
+
+  function ensurePanelVisible(target) {
+    const host = document.getElementById('ag-context-meter');
+    const root = host?.shadowRoot;
+    if (!root) return false;
+    const anyOpen = ['panel', 'panel-tokens', 'panel-quota'].some(id => {
+      const node = root.getElementById(id);
+      return Boolean(node && node.hidden === false);
+    });
+    if (!anyOpen) {
+      return openMeterPanel(target || bootConfig.defaultPanel || 'context');
+    }
+    return true;
   }
 
   function applyHostEmbedSetup() {
@@ -141,8 +170,11 @@
       initialPanelOpened = true;
       const targetPanel = bootConfig.defaultPanel || 'context';
       setTimeout(() => {
-        openMeterPanel(targetPanel);
+        ensurePanelVisible(targetPanel);
       }, 40);
+      setTimeout(() => {
+        ensurePanelVisible(targetPanel);
+      }, 260);
     }
     return true;
   }
@@ -234,13 +266,24 @@
       openMeterPanel(msg.panel);
       return;
     }
+    if (msg.type === 'ensure-panel') {
+      ensurePanelVisible(msg.panel);
+      return;
+    }
     if (msg.type === 'refresh') {
       try { void globalThis.__AGContextMeter?.refreshQuotaForTest?.(true); } catch { }
     }
   });
 
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) ensurePanelVisible();
+  });
+
   document.addEventListener('DOMContentLoaded', () => {
     renderSessionOptions();
+    document.getElementById('ag-ide-session-bar')?.addEventListener('click', ev => {
+      ev.stopPropagation();
+    });
     const sel = document.getElementById('ag-ide-session-select');
     sel?.addEventListener('change', () => {
       currentSessionId = sel.value || null;

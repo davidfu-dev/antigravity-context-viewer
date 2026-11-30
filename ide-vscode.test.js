@@ -232,14 +232,24 @@ test('extension controller: 注册命令与视图、处理 bridge-invoke、状�
     assert.equal(registeredCommands.has(cmd), true, `应注册命令 ${cmd}`);
   }
 
-  // 解析侧边栏 WebviewView 并模拟前端 bridge-invoke
+  // 解析侧边栏 WebviewView 并模拟前端 bridge-invoke 与可见性恢复
   const sidebarWv = makeMockWebview();
-  registeredProvider.resolveWebviewView({ webview: sidebarWv, onDidDispose() {} });
+  let visibilityHandler = null;
+  const mockWebviewView = {
+    visible: true,
+    webview: sidebarWv,
+    onDidChangeVisibility: fn => { visibilityHandler = fn; return { dispose() {} }; },
+    onDidDispose() {}
+  };
+  registeredProvider.resolveWebviewView(mockWebviewView);
   assert.match(sidebarWv.html, /ag-ide-boot-config/);
   await sidebarWv.triggerMessage({ type: 'bridge-invoke', reqId: 'r1', route: '/runtime-info', body: {} });
   const r1 = sidebarWv.posted.find(m => m.type === 'bridge-result' && m.reqId === 'r1');
   assert.equal(r1?.result?.ok, true);
   assert.equal(r1?.result?.backendSource, 'ide-bridge');
+  visibilityHandler?.();
+  const ensureMsg = sidebarWv.posted.find(m => m.type === 'ensure-panel' && m.panel === 'context');
+  assert.ok(ensureMsg, '侧边栏可见性恢复时应推送 ensure-panel');
 
   // QuickPick 切换会话
   const pickedId = await registeredCommands.get('antigravityContextViewer.selectSession')();
